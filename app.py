@@ -1,7 +1,9 @@
 """Streamlit demo for the hybrid Swin + ViT crop disease classifier.
 
-The weights live in a public Hugging Face model repo and are downloaded on first use,
-so no token or large file lives in this repository.
+Runs on ONNX Runtime so the free Community Cloud tier can host it: the two frozen
+backbones are separate int8 ONNX graphs and the 1536 -> 30 head is applied in numpy.
+Weights live in a public Hugging Face model repo and are downloaded on first use, so no
+token or large file lives in this repository.
 """
 
 import json
@@ -10,17 +12,16 @@ import tempfile
 import urllib.request
 
 import numpy as np
+import onnxruntime as ort
 import streamlit as st
-import timm
-import torch
-import torch.nn as nn
 from PIL import Image
-from torchvision import transforms
 
 REPO_ID = "Manikorada/crop-disease-swin-vit"
 BASE_URL = f"https://huggingface.co/{REPO_ID}/resolve/main"
 IMG_SIZE = 224
 LOW_CONFIDENCE = 0.65
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 TRAINED_NOTE = (
     "Trained on 30 classes across **maize, rice and tomato** leaves only "
@@ -30,19 +31,6 @@ TRAINED_NOTE = (
 )
 
 
-class HybridSwinViT(nn.Module):
-    """Swin-Tiny + ViT-Base feature concat, same as the training notebook."""
-
-    def __init__(self, num_classes):
-        super().__init__()
-        self.vit = timm.create_model("vit_base_patch16_224", pretrained=False, num_classes=0)
-        self.swin = timm.create_model("swin_tiny_patch4_window7_224", pretrained=False, num_classes=0)
-        self.fc = nn.Linear(768 + 768, num_classes)
-
-    def forward(self, x):
-        return self.fc(torch.cat((self.vit(x), self.swin(x)), dim=1))
-
-
 def download(filename):
     target = os.path.join(tempfile.gettempdir(), filename)
     if not os.path.exists(target) or os.path.getsize(target) == 0:
@@ -50,28 +38,22 @@ def download(filename):
     return target
 
 
-@st.cache_resource(show_spinner="Loading model (first run downloads the 227 MB checkpoint)...")
+@st.cache_resource(show_spinner="Loading model (first run downloads about 120 MB of weights)...")
 def load_model():
     classes = json.load(open(download("classes.json")))
-    # The checkpoint is stored in bf16 so the app fits inside the free tier's memory.
-    # Predictions match the fp32 weights; only the memory footprint changes.
-    torch.set_default_dtype(torch.bfloat16)
-    model = HybridSwinViT(len(classes))
-    state = torch.load(download("model_bf16.pth"), map_location="cpu", weights_only=True, mmap=True)
-    model.load_state_dict(state)
-    del state
-    model.eval()
-    torch.set_num_threads(1)
-    return model, classes
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    vit = ort.InferenceSession(download("vit_int8.onnx"), opts, providers=["CPUExecutionProvider"])
+    swin = ort.InferenceSession(download("swin_int8.onnx"), opts, providers=["CPUExecutionProvider"])
+    head = np.load(download("head.npz"))
+    return classes, vit, swin, head["weight"], head["bias"]
 
 
-PREPROCESS = transforms.Compose(
-    [
-        transforms.Resize((IMG_SIZE, IMG_SIZE)),
-        transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-    ]
-)
+def preprocess(image):
+    rgb = image.convert("RGB").resize((IMG_SIZE, IMG_SIZE), Image.BILINEAR)
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+    return arr.transpose(2, 0, 1)[None]
 
 
 def pretty(name):
@@ -80,13 +62,19 @@ def pretty(name):
     return f"{crop}: {disease}" if disease else crop
 
 
-def predict(image, model, classes):
-    x = PREPROCESS(image.convert("RGB")).unsqueeze(0).to(torch.bfloat16)
-    with torch.inference_mode():
-        probs = torch.softmax(model(x).float(), dim=1)[0]
-    top = torch.topk(probs, k=3)
-    rows = [(pretty(classes[i]), float(p)) for p, i in zip(top.values.tolist(), top.indices.tolist())]
-    return rows, float(top.values[0])
+def predict(image, model):
+    classes, vit, swin, weight, bias = model
+    x = preprocess(image)
+    vit_feat = vit.run(None, {vit.get_inputs()[0].name: x})[0]
+    swin_feat = swin.run(None, {swin.get_inputs()[0].name: x})[0]
+    logits = np.concatenate([vit_feat, swin_feat], axis=1) @ weight.T + bias
+    logits = logits[0] - logits[0].max()
+    probs = np.exp(logits)
+    probs = probs / probs.sum()
+
+    top = np.argsort(-probs)[:3]
+    rows = [(pretty(classes[i]), float(probs[i])) for i in top]
+    return rows, float(probs[top[0]])
 
 
 st.set_page_config(page_title="Crop Disease Detector", page_icon="🌿")
@@ -97,7 +85,7 @@ st.write(
     "with a confidence score."
 )
 
-model, classes = load_model()
+model = load_model()
 
 uploaded = st.file_uploader("Leaf photo", type=["jpg", "jpeg", "png", "webp"])
 
@@ -107,7 +95,7 @@ if uploaded is not None:
     with col1:
         st.image(image, caption="Your leaf", use_container_width=True)
     with col2:
-        rows, best = predict(image, model, classes)
+        rows, best = predict(image, model)
         top_name = rows[0][0].replace(": ", " ")
         if best < LOW_CONFIDENCE:
             st.warning(
@@ -126,7 +114,8 @@ else:
 st.divider()
 st.caption(TRAINED_NOTE)
 st.caption(
-    "Model: `swin_tiny_patch4_window7_224` + `vit_base_patch16_224`, 224x224 input, "
-    "frozen backbones with a 1536 -> 30 linear head, loaded in bf16 to fit the free tier. Weights: "
+    "Model: `swin_tiny_patch4_window7_224` + `vit_base_patch16_224` (both frozen during "
+    "training), 224x224 input, a 1536 -> 30 linear head. Served with ONNX Runtime in int8 "
+    "so it fits the free tier. Weights: "
     f"https://huggingface.co/{REPO_ID}"
 )
