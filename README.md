@@ -1,12 +1,35 @@
 # Crop disease detector (live demo)
 
 Streamlit demo of a hybrid **Swin Transformer + Vision Transformer** crop leaf disease
-classifier, built as a B.Tech final-year project. Upload a maize, rice or tomato leaf photo
-and it returns the three most likely classes with confidence scores.
+classifier, built as a B.Tech final-year project. Sign up, log in, upload a maize, rice or
+tomato leaf photo and it returns the three most likely classes with confidence scores.
 
 ## Live app
 
-_Add the streamlit.app link here after the first deploy._
+<https://crop-disease-demo-bxmwczbeioxgjlbxyzadj6s.streamlit.app>
+
+## Pages
+
+The demo follows the pages of the original Flask app:
+
+| Page | What it does |
+| --- | --- |
+| Home | What the demo does, the three example leaves, and the way in |
+| About | The model, the pages, and links to the code and weights |
+| Sign up | Full name, username, email, password |
+| Log in | Username and password; Detect and Result are behind it |
+| Detect | Upload a leaf photo, or pick one of the three examples, then Predict |
+| Result | The verdict, the confidence, and the top three classes |
+| Log out | In the sidebar once you are signed in |
+
+A demo account is seeded so nobody has to sign up to look around: **demo** / **demo1234**.
+
+Accounts live in a small SQLite file in the temp directory. Streamlit Community Cloud
+containers are ephemeral, so that file is rebuilt on the next start (and the demo account
+re-seeded); a signup from an earlier run just has to sign up again. Nothing crashes.
+
+A prediction only reports a disease when the top class is at least 65% confident. Below
+that the Result page says "It was not the crop I had trained on." instead.
 
 ## How it works
 
