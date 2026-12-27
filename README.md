@@ -10,14 +10,18 @@ _Add the streamlit.app link here after the first deploy._
 
 ## How it works
 
-- `app.py` builds the same model as the training notebook: `vit_base_patch16_224` and
-  `swin_tiny_patch4_window7_224` (timm, both frozen during training) with their 768-dim
-  features concatenated into a `Linear(1536 -> 30)` head.
-- The 227 MB checkpoint is **not** in this repo. It is downloaded on first run from the public
-  model repo <https://huggingface.co/Manikorada/crop-disease-swin-vit>, so no token or large
-  file is needed here.
-- The checkpoint is stored in bf16 and the model runs in bf16 on CPU: predictions match the
-  original fp32 weights, and the app stays inside Streamlit Community Cloud's memory limits.
+- The trained model is `vit_base_patch16_224` and `swin_tiny_patch4_window7_224` (timm), both
+  frozen during training, with their 768-dim features concatenated into a `Linear(1536 -> 30)`
+  head. Same architecture as the training notebook.
+- For this demo the two backbones run as **ONNX Runtime** graphs, dynamically quantised to
+  int8, and the head is applied in numpy. That keeps the install small (no PyTorch) and the
+  app inside Streamlit Community Cloud's memory limits.
+- Nothing large lives in this repo: `classes.json`, `vit_int8.onnx` (89 MB), `swin_int8.onnx`
+  (31 MB) and `head.npz` are downloaded on first run from the public model repo
+  <https://huggingface.co/Manikorada/crop-disease-swin-vit>. The original 453 MB PyTorch
+  checkpoint and its bf16 copy are there too.
+- Checked against the original fp32 PyTorch model: identical top-1 on held-out validation
+  images, and a 58.1% -> 55.4% shift on the one genuinely ambiguous Rice Blast photo.
 
 ## Classes (30)
 
