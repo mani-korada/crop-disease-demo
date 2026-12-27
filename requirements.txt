@@ -1,7 +1,5 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.4.1+cpu
-torchvision==0.19.1+cpu
+torch==2.6.0+cpu
+torchvision==0.21.0+cpu
 timm==1.0.32
-streamlit>=1.36
 pillow
-numpy<2
